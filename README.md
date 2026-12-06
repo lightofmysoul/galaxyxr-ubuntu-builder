@@ -1,10 +1,10 @@
 # galaxyxr-ubuntu-builder
 
 Builds Ubuntu images for the Samsung Galaxy XR. To boot them, the headset
-needs [XrBoot](https://gitlab.freedesktop.org/lightofmysoul/custom_toolsfv_drivers/-/blob/master/docs/XrBoot.md).
+needs [XrBoot](https://github.com/lightofmysoul/custom_toolsfv_drivers/blob/master/docs/XrBoot.md).
 
 Ready-made images are on the
-[releases page](https://github.com/rustedsword/galaxyxr-ubuntu-builder/releases).
+[releases page](https://github.com/lightofmysoul/galaxyxr-ubuntu-builder/releases).
 
 ## Rescue image
 

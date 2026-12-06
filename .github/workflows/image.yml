@@ -7,6 +7,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-26.04-arm
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
       - name: Install tools
@@ -21,3 +23,10 @@ jobs:
           path: ubuntu-galaxyxr-rescue-*.img.xz
           archive: false
           if-no-files-found: error
+      - name: Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" ubuntu-galaxyxr-rescue-*.img.xz --verify-tag \
+            --notes "See the [README]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY#readme) for how to flash and use the image."

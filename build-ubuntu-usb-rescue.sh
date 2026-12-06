@@ -1,9 +1,10 @@
 #!/bin/bash
 # Build an Ubuntu rescue image for the Galaxy XR, to dd onto a USB stick.
 #
-# usage: build-ubuntu-usb-rescue.sh <image> [size]
+# usage: build-ubuntu-usb-rescue.sh [image] [size]
 #
-# The image (900M by default, fits 1 GB sticks) has a GPT with:
+# The image (ubuntu-galaxyxr-rescue-<release>-<date>.img and 900M by default,
+# fits 1 GB sticks) has a GPT with:
 #   1. XRBOOT  FAT16, XrBoot's kernels and boot entries
 #   2. root    f2fs, the rest
 #
@@ -35,6 +36,7 @@ MP=/mnt/ubuntu-usb
 XRBOOT_SIZE=128M
 XBOOTLDR_TYPE=bc13c2ff-59e6-4262-a352-b275fd6f7172
 SUITE=stonking
+RELEASE=26.10
 SOURCES=$(dirname "$(readlink -f "$0")")/sources
 PACKAGES=(
     systemd-sysv udev dbus systemd-resolved systemd-timesyncd openssh-server sudo
@@ -61,7 +63,7 @@ MOUNT_OPTS='noatime,lazytime,nodiscard,mode=lfs,compress_algorithm=lz4,compress_
 [ -n "${BUILD_UNSHARED:-}" ] ||
     exec env BUILD_UNSHARED=1 unshare --mount --propagation private -- "$0" "$@"
 
-IMAGE=${1:?usage: $0 <image> [size]}
+IMAGE=${1:-ubuntu-galaxyxr-rescue-$RELEASE-$(date +%Y%m%d).img}
 SIZE=${2:-900M}
 
 step() { echo; echo "=== $*"; }

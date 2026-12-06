@@ -15,8 +15,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends mmdebstrap f2fs-tools dosfstools
           sudo modprobe f2fs
       - name: Build
-        run: ./build-ubuntu-usb-rescue.sh ubuntu-usb-rescue.img
+        run: ./build-ubuntu-usb-rescue.sh
       - uses: actions/upload-artifact@v7
         with:
-          path: ubuntu-usb-rescue.img.xz
+          path: ubuntu-galaxyxr-rescue-*.img.xz
           archive: false
+          if-no-files-found: error

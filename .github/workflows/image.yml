@@ -23,6 +23,16 @@ jobs:
           path: ubuntu-galaxyxr-[0-9]*.img.xz
           archive: false
           if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ubuntu-galaxyxr-[0-9]*.efi
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ubuntu-galaxyxr-[0-9]*.conf
+          archive: false
+          if-no-files-found: error
       - name: Build ubuntu-galaxyxr-rescue
         run: ./build-ubuntu-usb-rescue.sh
       - uses: actions/upload-artifact@v7

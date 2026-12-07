@@ -5,14 +5,14 @@
 # usage: build-ubuntu.sh [image] [size]
 #
 # The image is ubuntu-galaxyxr-<release>-<date>.img and 4G by default.
-# The kernel and its boot entry are in the image's /boot/xrboot and belong
-# on the headset's XRBOOT partition.
+# The kernel, a UKI, and its boot entry are written next to it, with .efi
+# and .conf in place of .img: they belong on the headset's XRBOOT partition.
 #
 # Steps:
 #   1. create the image and format it
 #   2. mount it, a temporary XRBOOT and tmpfs for apt and dracut, write the hostname and the kernel options
 #   3. install a minimal Ubuntu, the Galaxy XR kernel and the rest with mmdebstrap
-#   4. move the kernel and its boot entry from the temporary XRBOOT into the image, check the entry
+#   4. check the boot entry, copy it and the kernel from the temporary XRBOOT
 #   5. set the locale, add the hostname to /etc/hosts
 #   6. enable ssh at boot, disable networkd: NetworkManager runs the network
 #   7. create the user
@@ -48,6 +48,8 @@ PASSWORD=lightofmysoul
 
 IMAGE=${1:-ubuntu-galaxyxr-$RELEASE-$(date +%Y%m%d).img}
 SIZE=${2:-4G}
+UKI=${IMAGE%.img}.efi
+ENTRY=${IMAGE%.img}.conf
 
 step() { echo; echo "=== $*"; }
 die()  { echo "ERROR: $*" >&2; exit 1; }
@@ -60,8 +62,9 @@ chroot_run() {
 for tool in mmdebstrap mkfs.ext4 mkfs.vfat blkid xz; do
     command -v "$tool" >/dev/null || die "$tool not found"
 done
-[ ! -e "$IMAGE" ] || die "$IMAGE already exists"
-[ ! -e "$IMAGE.xz" ] || die "$IMAGE.xz already exists"
+for f in "$IMAGE" "$IMAGE.xz" "$UKI" "$ENTRY"; do
+    [ ! -e "$f" ] || die "$f already exists"
+done
 [ -f "$SOURCES/ubuntu.sources" ] || die "$SOURCES/ubuntu.sources not found"
 [ -f "$SOURCES/gxr.sources" ] || die "$SOURCES/gxr.sources not found"
 mkdir -p "$MP"
@@ -86,11 +89,11 @@ for m in var/cache/apt var/lib/apt/lists var/tmp; do
     mount -t tmpfs tmpfs "$MP/$m"
 done
 # the kernel's hooks put it on XRBOOT, a FAT filesystem on /boot/xrboot. The headset's
-# is out of reach here: a temporary one stands in, step 4 moves its files into the image
+# is out of reach here: a temporary one stands in, step 4 copies the kernel and its entry from it
 mkdir -p "$MP/boot/xrboot" "$MP/etc/kernel"
 truncate -s 128M "$MP/var/tmp/xrboot"
 mkfs.vfat "$MP/var/tmp/xrboot"
-mount -o loop,umask=0077 "$MP/var/tmp/xrboot" "$MP/boot/xrboot"
+mount -o loop "$MP/var/tmp/xrboot" "$MP/boot/xrboot"
 # dracut copies it into the initramfs
 echo "$HOST_NAME" > "$MP/etc/hostname"
 # kernel-install reads the rest when mmdebstrap installs the kernel
@@ -105,14 +108,16 @@ umount "$MP/var/cache/apt" "$MP/var/lib/apt/lists"
 mount -t proc proc "$MP/proc"
 
 # --- 4. boot entry ------------------------------------------------------------
-step "4. move the kernel and its boot entry from the temporary XRBOOT into the image, check the entry"
-mount --move "$MP/boot/xrboot" "$MP/mnt"
-cp -r "$MP/mnt/." "$MP/boot/xrboot"
-umount "$MP/mnt" "$MP/var/tmp"
+step "4. check the boot entry, copy it to $ENTRY and the kernel to $UKI"
 entries=("$MP"/boot/xrboot/loader/entries/ubuntu-*.conf)
-[ ${#entries[@]} -eq 1 ] && [ -f "${entries[0]}" ] || die "need one ubuntu-*.conf entry in /boot/xrboot"
+ukis=("$MP"/boot/xrboot/ubuntu/*/uki.efi)
+[ ${#entries[@]} -eq 1 ] && [ -f "${entries[0]}" ] || die "need one ubuntu-*.conf entry on XRBOOT"
+[ ${#ukis[@]} -eq 1 ] && [ -f "${ukis[0]}" ] || die "need one uki.efi on XRBOOT"
 grep -qF "root=UUID=$root_uuid" "${entries[0]}" || die "${entries[0]} does not boot UUID=$root_uuid"
-cat "${entries[0]}"
+install -m 644 "${entries[0]}" "$ENTRY"
+install -m 644 "${ukis[0]}" "$UKI"
+umount "$MP/boot/xrboot" "$MP/var/tmp"
+cat "$ENTRY"
 
 # --- 5. locale and hosts ------------------------------------------------------
 step "5. locale C.UTF-8, $HOST_NAME in /etc/hosts"
@@ -164,6 +169,6 @@ umount "$MP/proc" "$MP"
 # --- 12. compress -------------------------------------------------------------
 step "12. compress to $IMAGE.xz"
 xz -T0 -k "$IMAGE"
-ls -l "$IMAGE" "$IMAGE.xz"
+ls -l "$IMAGE" "$IMAGE.xz" "$UKI" "$ENTRY"
 
 step "done"

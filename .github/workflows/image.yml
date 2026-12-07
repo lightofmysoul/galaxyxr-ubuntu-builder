@@ -16,7 +16,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mmdebstrap f2fs-tools dosfstools
           sudo modprobe f2fs
-      - name: Build
+      - name: Build ubuntu-galaxyxr
+        run: ./build-ubuntu.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ubuntu-galaxyxr-[0-9]*.img.xz
+          archive: false
+          if-no-files-found: error
+      - name: Build ubuntu-galaxyxr-rescue
         run: ./build-ubuntu-usb-rescue.sh
       - uses: actions/upload-artifact@v7
         with:

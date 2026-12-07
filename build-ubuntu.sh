@@ -5,15 +5,14 @@
 # usage: build-ubuntu.sh [image] [size]
 #
 # The image is ubuntu-galaxyxr-<release>-<date>.img and 4G by default.
-# The initramfs looks for it on the headset at $ROOTIMG. The kernel and its
-# boot entry are in the image's /boot/xrboot and belong on the headset's
-# XRBOOT partition.
+# The kernel and its boot entry are in the image's /boot/xrboot and belong
+# on the headset's XRBOOT partition.
 #
 # Steps:
 #   1. create the image and format it
-#   2. mount it and tmpfs for apt and dracut, write the hostname and the kernel options
+#   2. mount it, a temporary XRBOOT and tmpfs for apt and dracut, write the hostname and the kernel options
 #   3. install a minimal Ubuntu, the Galaxy XR kernel and the rest with mmdebstrap
-#   4. check the boot entry
+#   4. move the kernel and its boot entry from the temporary XRBOOT into the image, check the entry
 #   5. set the locale, add the hostname to /etc/hosts
 #   6. enable ssh at boot, disable networkd: NetworkManager runs the network
 #   7. create the user
@@ -39,7 +38,6 @@ PACKAGES=(
     linux-image-galaxyxr galaxyxr-usb-gadget-ncm
 )
 HOST_NAME=gxr
-ROOTIMG=/data/local/tmp/ubuntu-galaxyxr.img
 USERNAME=lightofmysoul
 PASSWORD=lightofmysoul
 
@@ -59,7 +57,7 @@ chroot_run() {
 }
 
 # --- checks -------------------------------------------------------------------
-for tool in mmdebstrap mkfs.ext4 blkid xz; do
+for tool in mmdebstrap mkfs.ext4 mkfs.vfat blkid xz; do
     command -v "$tool" >/dev/null || die "$tool not found"
 done
 [ ! -e "$IMAGE" ] || die "$IMAGE already exists"
@@ -76,10 +74,9 @@ truncate -s "$SIZE" "$IMAGE"
 mkfs.ext4 -F "$IMAGE"
 root_uuid=$(blkid -p -s UUID -o value "$IMAGE")
 [ -n "$root_uuid" ] || die "no filesystem UUID in $IMAGE"
-cmdline="rd.galaxyxr.rootimg=$ROOTIMG root=UUID=$root_uuid"
 
 # --- 2. mount and kernel options ----------------------------------------------
-step "2. mount $IMAGE on $MP, hostname $HOST_NAME, kernel options: $cmdline"
+step "2. mount $IMAGE on $MP and a temporary XRBOOT on $MP/boot/xrboot, hostname $HOST_NAME, root=UUID=$root_uuid"
 mount -o loop "$IMAGE" "$MP"
 # apt's downloads, lists and caches and dracut's work dir stay out of the image;
 # it keeps the empty directories
@@ -88,26 +85,33 @@ install -d -m 1777 "$MP/var/tmp"
 for m in var/cache/apt var/lib/apt/lists var/tmp; do
     mount -t tmpfs tmpfs "$MP/$m"
 done
-# the headset's XRBOOT is out of reach here: kernel-install puts the kernel and
-# its boot entry into this directory of the image when mmdebstrap installs the kernel
-mkdir -p "$MP/boot/xrboot/loader" "$MP/etc/kernel"
+# the kernel's hooks put it on XRBOOT, a FAT filesystem on /boot/xrboot. The headset's
+# is out of reach here: a temporary one stands in, step 4 moves its files into the image
+mkdir -p "$MP/boot/xrboot" "$MP/etc/kernel"
+truncate -s 128M "$MP/var/tmp/xrboot"
+mkfs.vfat "$MP/var/tmp/xrboot"
+mount -o loop,umask=0077 "$MP/var/tmp/xrboot" "$MP/boot/xrboot"
 # dracut copies it into the initramfs
 echo "$HOST_NAME" > "$MP/etc/hostname"
-echo "$cmdline" > "$MP/etc/kernel/cmdline"
+# kernel-install reads the rest when mmdebstrap installs the kernel
+echo "root=UUID=$root_uuid" > "$MP/etc/kernel/cmdline"
 echo ubuntu > "$MP/etc/kernel/entry-token"
 
 # --- 3. mmdebstrap ------------------------------------------------------------
 step "3. install Ubuntu $SUITE: ${PACKAGES[*]}"
 LC_ALL=C.UTF-8 mmdebstrap --verbose --mode=root --variant=minbase --skip=check/empty --include="${PACKAGES[*]}" \
     "$SUITE" "$MP" "$SOURCES/ubuntu.sources" "$SOURCES/gxr.sources"
-umount "$MP/var/cache/apt" "$MP/var/lib/apt/lists" "$MP/var/tmp"
+umount "$MP/var/cache/apt" "$MP/var/lib/apt/lists"
 mount -t proc proc "$MP/proc"
 
 # --- 4. boot entry ------------------------------------------------------------
-step "4. check the boot entry"
+step "4. move the kernel and its boot entry from the temporary XRBOOT into the image, check the entry"
+mount --move "$MP/boot/xrboot" "$MP/mnt"
+cp -r "$MP/mnt/." "$MP/boot/xrboot"
+umount "$MP/mnt" "$MP/var/tmp"
 entries=("$MP"/boot/xrboot/loader/entries/ubuntu-*.conf)
 [ ${#entries[@]} -eq 1 ] && [ -f "${entries[0]}" ] || die "need one ubuntu-*.conf entry in /boot/xrboot"
-grep -qF "$cmdline" "${entries[0]}" || die "${entries[0]} lacks '$cmdline'"
+grep -qF "root=UUID=$root_uuid" "${entries[0]}" || die "${entries[0]} does not boot UUID=$root_uuid"
 cat "${entries[0]}"
 
 # --- 5. locale and hosts ------------------------------------------------------

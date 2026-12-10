@@ -2,20 +2,22 @@
 # Build an Ubuntu image for the Galaxy XR: one ext4 filesystem, kept as a
 # file on Android's /data.
 #
-# usage: build-ubuntu.sh [image] [size]
+# usage: build-ubuntu.sh [name] [size]
 #
-# The image is ubuntu-galaxyxr-<release>-<date>.img and 4G by default.
-# The kernel, a UKI, and its boot entry are written next to it, with .efi
-# and .conf in place of .img: they belong on the headset's XRBOOT partition.
-# There the kernel goes to the path in the entry's uki line, the entry to
-# loader/entries/<token>-<kernel version>.conf. The token is ubuntu-<start of
-# the filesystem UUID>, so images that share an XRBOOT keep their kernels apart.
+# The result is <name>.tar.xz, an archive of the directory <name>:
+#   <name>.img  the image, 4G by default
+#   xrboot/     the kernel, a UKI, and its boot entry, laid out as on the
+#               headset's XRBOOT partition
+# <name> is ubuntu-galaxyxr-<release>-<date> by default. The entry boots the
+# image from ROOTIMG on the headset. The names under xrboot/ start with the
+# entry token, ubuntu-<start of the filesystem UUID>, so images that share an
+# XRBOOT keep their kernels apart.
 #
 # Steps:
-#   1. create the image and format it
+#   1. create the directory and the image, format it
 #   2. mount it, a temporary XRBOOT and tmpfs for apt and dracut, write the hostname, the kernel options and the entry token
 #   3. install a minimal Ubuntu, the Galaxy XR kernel and the rest with mmdebstrap
-#   4. check the boot entry, copy it and the kernel from the temporary XRBOOT
+#   4. copy the kernel and its boot entry from the temporary XRBOOT, add the image's path to the entry
 #   5. set the locale, add the hostname to /etc/hosts
 #   6. enable ssh at boot, disable networkd: NetworkManager runs the network
 #   7. create the user
@@ -23,7 +25,7 @@
 #   9. write fstab
 #  10. remove ssh host keys, generate them on any boot that lacks them
 #  11. unmount
-#  12. compress
+#  12. pack the archive
 #
 # Any failure stops the script. Nothing is repaired or worked around.
 
@@ -43,16 +45,18 @@ PACKAGES=(
 HOST_NAME=gxr
 USERNAME=lightofmysoul
 PASSWORD=lightofmysoul
+ROOTIMG=/data/local/tmp/ubuntu-galaxyxr.img
 
 [ "$(id -u)" -eq 0 ] || exec sudo -- "$0" "$@"
 # the mounts would otherwise leak into running services' mount namespaces and pin the loop device
 [ -n "${BUILD_UNSHARED:-}" ] ||
     exec env BUILD_UNSHARED=1 unshare --mount --propagation private -- "$0" "$@"
 
-IMAGE=${1:-ubuntu-galaxyxr-$RELEASE-$(date +%Y%m%d).img}
+OUT=${1:-ubuntu-galaxyxr-$RELEASE-$(date +%Y%m%d)}
 SIZE=${2:-4G}
-UKI=${IMAGE%.img}.efi
-ENTRY=${IMAGE%.img}.conf
+NAME=$(basename "$OUT")
+IMAGE=$OUT/$NAME.img
+ARCHIVE=$OUT.tar.xz
 
 step() { echo; echo "=== $*"; }
 die()  { echo "ERROR: $*" >&2; exit 1; }
@@ -65,7 +69,7 @@ chroot_run() {
 for tool in mmdebstrap mkfs.ext4 mkfs.vfat blkid xz; do
     command -v "$tool" >/dev/null || die "$tool not found"
 done
-for f in "$IMAGE" "$IMAGE.xz" "$UKI" "$ENTRY"; do
+for f in "$OUT" "$ARCHIVE"; do
     [ ! -e "$f" ] || die "$f already exists"
 done
 [ -f "$SOURCES/ubuntu.sources" ] || die "$SOURCES/ubuntu.sources not found"
@@ -76,6 +80,7 @@ if mountpoint -q "$MP"; then die "$MP is already a mount point"; fi
 
 # --- 1. image -----------------------------------------------------------------
 step "1. create $IMAGE ($SIZE), format it as ext4"
+mkdir "$OUT"
 truncate -s "$SIZE" "$IMAGE"
 mkfs.ext4 -F "$IMAGE"
 root_uuid=$(blkid -p -s UUID -o value "$IMAGE")
@@ -112,16 +117,23 @@ umount "$MP/var/cache/apt" "$MP/var/lib/apt/lists"
 mount -t proc proc "$MP/proc"
 
 # --- 4. boot entry ------------------------------------------------------------
-step "4. check the boot entry, copy it to $ENTRY and the kernel to $UKI"
-entries=("$MP/boot/xrboot/loader/entries/$entry_token"-*.conf)
-ukis=("$MP/boot/xrboot/$entry_token"/*/uki.efi)
+step "4. copy the kernel and its boot entry to $OUT/xrboot, boot the image from $ROOTIMG"
+xrboot=$MP/boot/xrboot
+entries=("$xrboot/loader/entries/$entry_token"-*.conf)
+ukis=("$xrboot/$entry_token"/*/uki.efi)
 [ ${#entries[@]} -eq 1 ] && [ -f "${entries[0]}" ] || die "need one $entry_token-*.conf entry on XRBOOT"
 [ ${#ukis[@]} -eq 1 ] && [ -f "${ukis[0]}" ] || die "need one $entry_token/*/uki.efi on XRBOOT"
 grep -qF "root=UUID=$root_uuid" "${entries[0]}" || die "${entries[0]} does not boot UUID=$root_uuid"
-install -m 644 "${entries[0]}" "$ENTRY"
-install -m 644 "${ukis[0]}" "$UKI"
+entry=$OUT/xrboot/${entries[0]#"$xrboot/"}
+install -D -m 644 "${ukis[0]}" "$OUT/xrboot/${ukis[0]#"$xrboot/"}"
+mkdir -p "${entry%/*}"
+# the place the kernel's hooks give the option on the headset, so they regenerate the same entry
+awk -v image="$ROOTIMG" '
+    $1 == "options" && $2 ~ /^root=UUID=/ { printf "%-11s%s\n", "options", "rd.galaxyxr.rootimg=" image }
+    { print }' "${entries[0]}" > "$entry"
+grep -qxF "options    rd.galaxyxr.rootimg=$ROOTIMG" "$entry" || die "$entry does not boot $ROOTIMG"
 umount "$MP/boot/xrboot" "$MP/var/tmp"
-cat "$ENTRY"
+cat "$entry"
 
 # --- 5. locale and hosts ------------------------------------------------------
 step "5. locale C.UTF-8, $HOST_NAME in /etc/hosts"
@@ -170,9 +182,10 @@ step "11. unmount"
 df -h "$MP"
 umount "$MP/proc" "$MP"
 
-# --- 12. compress -------------------------------------------------------------
-step "12. compress to $IMAGE.xz"
-xz -T0 -k "$IMAGE"
-ls -l "$IMAGE" "$IMAGE.xz" "$UKI" "$ENTRY"
+# --- 12. pack -----------------------------------------------------------------
+step "12. pack $OUT into $ARCHIVE"
+tar -C "$(dirname "$OUT")" -cf - "$NAME/xrboot" "$NAME/$NAME.img" | xz -T0 > "$ARCHIVE"
+find "$OUT" -type f -exec ls -l {} +
+ls -l "$ARCHIVE"
 
 step "done"

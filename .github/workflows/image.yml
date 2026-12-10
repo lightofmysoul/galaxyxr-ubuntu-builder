@@ -20,17 +20,7 @@ jobs:
         run: ./build-ubuntu.sh
       - uses: actions/upload-artifact@v7
         with:
-          path: ubuntu-galaxyxr-[0-9]*.img.xz
-          archive: false
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v7
-        with:
-          path: ubuntu-galaxyxr-[0-9]*.efi
-          archive: false
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v7
-        with:
-          path: ubuntu-galaxyxr-[0-9]*.conf
+          path: ubuntu-galaxyxr-[0-9]*.tar.xz
           archive: false
           if-no-files-found: error
       - name: Build ubuntu-galaxyxr-rescue
@@ -45,5 +35,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" ubuntu-galaxyxr-rescue-*.img.xz --verify-tag \
+          gh release create "$GITHUB_REF_NAME" ubuntu-galaxyxr-[0-9]*.tar.xz ubuntu-galaxyxr-rescue-*.img.xz --verify-tag \
             --notes "See the [README]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY#readme) for how to flash and use the image."

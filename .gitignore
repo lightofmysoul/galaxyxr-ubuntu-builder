@@ -1,4 +1,4 @@
 *.img
 *.img.xz
-*.efi
-*.conf
+*.tar.xz
+/ubuntu-galaxyxr-*/

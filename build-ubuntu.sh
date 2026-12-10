@@ -7,10 +7,13 @@
 # The image is ubuntu-galaxyxr-<release>-<date>.img and 4G by default.
 # The kernel, a UKI, and its boot entry are written next to it, with .efi
 # and .conf in place of .img: they belong on the headset's XRBOOT partition.
+# There the kernel goes to the path in the entry's uki line, the entry to
+# loader/entries/<token>-<kernel version>.conf. The token is ubuntu-<start of
+# the filesystem UUID>, so images that share an XRBOOT keep their kernels apart.
 #
 # Steps:
 #   1. create the image and format it
-#   2. mount it, a temporary XRBOOT and tmpfs for apt and dracut, write the hostname and the kernel options
+#   2. mount it, a temporary XRBOOT and tmpfs for apt and dracut, write the hostname, the kernel options and the entry token
 #   3. install a minimal Ubuntu, the Galaxy XR kernel and the rest with mmdebstrap
 #   4. check the boot entry, copy it and the kernel from the temporary XRBOOT
 #   5. set the locale, add the hostname to /etc/hosts
@@ -77,9 +80,10 @@ truncate -s "$SIZE" "$IMAGE"
 mkfs.ext4 -F "$IMAGE"
 root_uuid=$(blkid -p -s UUID -o value "$IMAGE")
 [ -n "$root_uuid" ] || die "no filesystem UUID in $IMAGE"
+entry_token=ubuntu-${root_uuid%%-*}
 
 # --- 2. mount and kernel options ----------------------------------------------
-step "2. mount $IMAGE on $MP and a temporary XRBOOT on $MP/boot/xrboot, hostname $HOST_NAME, root=UUID=$root_uuid"
+step "2. mount $IMAGE on $MP and a temporary XRBOOT on $MP/boot/xrboot, hostname $HOST_NAME, root=UUID=$root_uuid, entry token $entry_token"
 mount -o loop "$IMAGE" "$MP"
 # apt's downloads, lists and caches and dracut's work dir stay out of the image;
 # it keeps the empty directories
@@ -98,7 +102,7 @@ mount -o loop "$MP/var/tmp/xrboot" "$MP/boot/xrboot"
 echo "$HOST_NAME" > "$MP/etc/hostname"
 # kernel-install reads the rest when mmdebstrap installs the kernel
 echo "root=UUID=$root_uuid" > "$MP/etc/kernel/cmdline"
-echo ubuntu > "$MP/etc/kernel/entry-token"
+echo "$entry_token" > "$MP/etc/kernel/entry-token"
 
 # --- 3. mmdebstrap ------------------------------------------------------------
 step "3. install Ubuntu $SUITE: ${PACKAGES[*]}"
@@ -109,10 +113,10 @@ mount -t proc proc "$MP/proc"
 
 # --- 4. boot entry ------------------------------------------------------------
 step "4. check the boot entry, copy it to $ENTRY and the kernel to $UKI"
-entries=("$MP"/boot/xrboot/loader/entries/ubuntu-*.conf)
-ukis=("$MP"/boot/xrboot/ubuntu/*/uki.efi)
-[ ${#entries[@]} -eq 1 ] && [ -f "${entries[0]}" ] || die "need one ubuntu-*.conf entry on XRBOOT"
-[ ${#ukis[@]} -eq 1 ] && [ -f "${ukis[0]}" ] || die "need one uki.efi on XRBOOT"
+entries=("$MP/boot/xrboot/loader/entries/$entry_token"-*.conf)
+ukis=("$MP/boot/xrboot/$entry_token"/*/uki.efi)
+[ ${#entries[@]} -eq 1 ] && [ -f "${entries[0]}" ] || die "need one $entry_token-*.conf entry on XRBOOT"
+[ ${#ukis[@]} -eq 1 ] && [ -f "${ukis[0]}" ] || die "need one $entry_token/*/uki.efi on XRBOOT"
 grep -qF "root=UUID=$root_uuid" "${entries[0]}" || die "${entries[0]} does not boot UUID=$root_uuid"
 install -m 644 "${entries[0]}" "$ENTRY"
 install -m 644 "${ukis[0]}" "$UKI"

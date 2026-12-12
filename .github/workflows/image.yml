@@ -36,4 +36,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" ubuntu-galaxyxr-[0-9]*.tar.xz ubuntu-galaxyxr-rescue-*.img.xz --verify-tag \
-            --notes "See the [README]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY#readme) for how to flash and use the image."
+            --notes "See the [README]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY#readme) for how to install and use the images."

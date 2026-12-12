@@ -6,11 +6,11 @@
 #
 # The result is <name>.tar.xz, an archive of the directory <name>:
 #   <image>.img  the image, 4G by default
-#   xrboot/      the kernel, a UKI, and its boot entry, laid out as on the
+#   XRBOOT/      the kernel, a UKI, and its boot entry, laid out as on the
 #                headset's XRBOOT partition
 # ROOTIMG is the image's place on the headset: it names the image, and the
 # entry boots it from there. <name> is the image's name without .img by default.
-# The names under xrboot/ start with the entry token, ubuntu-<start of the
+# The names under XRBOOT/ start with the entry token, ubuntu-<start of the
 # filesystem UUID>, so images that share an XRBOOT keep their kernels apart.
 #
 # Steps:
@@ -119,15 +119,15 @@ umount "$MP/var/cache/apt" "$MP/var/lib/apt/lists"
 mount -t proc proc "$MP/proc"
 
 # --- 4. boot entry ------------------------------------------------------------
-step "4. check the boot entry, copy it and the kernel to $OUT/xrboot"
+step "4. check the boot entry, copy it and the kernel to $OUT/XRBOOT"
 xrboot=$MP/boot/xrboot
 entries=("$xrboot/loader/entries/$entry_token"-*.conf)
 ukis=("$xrboot/$entry_token"/*/uki.efi)
 [ ${#entries[@]} -eq 1 ] && [ -f "${entries[0]}" ] || die "need one $entry_token-*.conf entry on XRBOOT"
 [ ${#ukis[@]} -eq 1 ] && [ -f "${ukis[0]}" ] || die "need one $entry_token/*/uki.efi on XRBOOT"
 grep -qF "root=UUID=$root_uuid" "${entries[0]}" || die "${entries[0]} does not boot UUID=$root_uuid"
-entry=$OUT/xrboot/${entries[0]#"$xrboot/"}
-install -D -m 644 "${ukis[0]}" "$OUT/xrboot/${ukis[0]#"$xrboot/"}"
+entry=$OUT/XRBOOT/${entries[0]#"$xrboot/"}
+install -D -m 644 "${ukis[0]}" "$OUT/XRBOOT/${ukis[0]#"$xrboot/"}"
 install -D -m 644 "${entries[0]}" "$entry"
 umount "$MP/boot/xrboot" "$MP/var/tmp"
 
@@ -188,7 +188,7 @@ cat "$entry"
 # --- 13. pack -----------------------------------------------------------------
 step "13. pack $OUT into $ARCHIVE"
 dir=$(basename "$OUT")
-tar -C "$(dirname "$OUT")" -cf - "$dir/xrboot" "$dir/$(basename "$IMAGE")" | xz -T0 > "$ARCHIVE"
+tar -C "$(dirname "$OUT")" -cf - "$dir/XRBOOT" "$dir/$(basename "$IMAGE")" | xz -T0 > "$ARCHIVE"
 find "$OUT" -type f -exec ls -l {} +
 ls -l "$ARCHIVE"
 

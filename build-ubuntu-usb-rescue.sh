@@ -13,17 +13,18 @@
 #   2. attach it to a loop device
 #   3. format XRBOOT and root
 #   4. mount root, XRBOOT and tmpfs for apt and dracut, write the hostname and the kernel options
-#   5. install a minimal Ubuntu, the Galaxy XR kernel and the rest with mmdebstrap
+#   5. install a minimal Ubuntu, the Galaxy XR kernel and the rest with mmdebstrap, without man pages, docs and translations
 #   6. check the boot entry on XRBOOT
 #   7. set the locale, add the hostname to /etc/hosts
 #   8. set up the Wi-Fi access point on its own interface, wlan0 stays free for a client
 #   9. enable ssh at boot, disable networkd: NetworkManager runs the network
 #  10. create the user
 #  11. allow the user passwordless sudo
-#  12. write fstab
+#  12. write fstab: root, and tmpfs for apt and dracut as during the build
 #  13. remove ssh host keys, generate them on any boot that lacks them
-#  14. unmount and detach
-#  15. compress
+#  14. release the blocks that compression saved in /usr
+#  15. unmount and detach
+#  16. compress
 #
 # Any failure stops the script. Nothing is repaired or worked around.
 #
@@ -33,11 +34,13 @@ set -euo pipefail
 trap 'echo "FAILED (line $LINENO): $BASH_COMMAND" >&2' ERR
 
 MP=/mnt/ubuntu-usb
-XRBOOT_SIZE=128M
+# room for two kernels, one is 33M
+XRBOOT_SIZE=96M
 XBOOTLDR_TYPE=bc13c2ff-59e6-4262-a352-b275fd6f7172
 SUITE=stonking
 RELEASE=26.10
 SOURCES=$(dirname "$(readlink -f "$0")")/sources
+EXCLUDES=$(dirname "$(readlink -f "$0")")/dpkg/excludes.cfg
 PACKAGES=(
     systemd-sysv udev dbus systemd-resolved systemd-timesyncd openssh-server sudo
     iproute2 iputils-ping procps less vim-tiny ca-certificates netbase bash-completion
@@ -55,8 +58,8 @@ PASSWORD=lightofmysoul
 # noatime,lazytime: no writes on reads, batched timestamp updates
 # nodiscard:        the stick does not support discard
 # mode=lfs:         never overwrite in place (slow path on cheap flash)
-# compress_*:       lz4-compress every file, fewer bytes go to the stick
-MOUNT_OPTS='noatime,lazytime,nodiscard,mode=lfs,compress_algorithm=lz4,compress_extension=*'
+# compress_*:       zstd-compress every file in 64K clusters, fewer bytes go to the stick
+MOUNT_OPTS='noatime,lazytime,nodiscard,mode=lfs,compress_algorithm=zstd,compress_log_size=4,compress_extension=*'
 
 [ "$(id -u)" -eq 0 ] || exec sudo -- "$0" "$@"
 # the mounts would otherwise leak into running services' mount namespaces and pin the loop device
@@ -74,13 +77,14 @@ chroot_run() {
 }
 
 # --- checks -------------------------------------------------------------------
-for tool in mmdebstrap sfdisk losetup mkfs.vfat mkfs.f2fs blkid xz; do
+for tool in mmdebstrap sfdisk losetup mkfs.vfat mkfs.f2fs f2fs_io blkid xz; do
     command -v "$tool" >/dev/null || die "$tool not found"
 done
 [ ! -e "$IMAGE" ] || die "$IMAGE already exists"
 [ ! -e "$IMAGE.xz" ] || die "$IMAGE.xz already exists"
 [ -f "$SOURCES/ubuntu.sources" ] || die "$SOURCES/ubuntu.sources not found"
 [ -f "$SOURCES/gxr.sources" ] || die "$SOURCES/gxr.sources not found"
+[ -f "$EXCLUDES" ] || die "$EXCLUDES not found"
 mkdir -p "$MP"
 if mountpoint -q "$MP"; then die "$MP is already a mount point"; fi
 [ -z "$(ls -A "$MP")" ] || die "$MP is not empty"
@@ -135,8 +139,9 @@ echo ubuntu > "$MP/etc/kernel/entry-token"
 
 # --- 5. mmdebstrap ------------------------------------------------------------
 step "5. install Ubuntu $SUITE: ${PACKAGES[*]}"
+# the excludes stay in the image as /etc/dpkg/dpkg.cfg.d/99mmdebstrap
 LC_ALL=C.UTF-8 mmdebstrap --verbose --mode=root --variant=minbase --skip=check/empty --include="${PACKAGES[*]}" \
-    "$SUITE" "$MP" "$SOURCES/ubuntu.sources" "$SOURCES/gxr.sources"
+    --dpkgopt="$EXCLUDES" "$SUITE" "$MP" "$SOURCES/ubuntu.sources" "$SOURCES/gxr.sources"
 umount "$MP/var/cache/apt" "$MP/var/lib/apt/lists" "$MP/var/tmp"
 mount -t proc proc "$MP/proc"
 
@@ -212,7 +217,13 @@ chroot_run visudo -cf "/etc/sudoers.d/$USERNAME"
 # --- 12. fstab ----------------------------------------------------------------
 step "12. write fstab"
 # fsck pass 0: the image has no fsck.f2fs
-printf 'UUID=%s\t/\tf2fs\t%s\t0 0\n' "$root_uuid" "$MOUNT_OPTS" > "$MP/etc/fstab"
+# tmpfs: apt's downloads, lists and caches and dracut's work dir stay in RAM, as during the build
+cat > "$MP/etc/fstab" <<EOF
+UUID=$root_uuid / f2fs $MOUNT_OPTS 0 0
+tmpfs /var/cache/apt tmpfs mode=0755 0 0
+tmpfs /var/lib/apt/lists tmpfs mode=0755 0 0
+tmpfs /var/tmp tmpfs mode=1777 0 0
+EOF
 cat "$MP/etc/fstab"
 
 # --- 13. cleanup --------------------------------------------------------------
@@ -223,14 +234,23 @@ mkdir -p "$MP/etc/systemd/system/sshd-keygen.service.d"
 printf '[Unit]\nConditionFirstBoot=\nConditionPathExists=!/etc/ssh/ssh_host_ed25519_key\n' \
     > "$MP/etc/systemd/system/sshd-keygen.service.d/missing-keys.conf"
 
-# --- 14. unmount --------------------------------------------------------------
-step "14. unmount and detach"
+# --- 14. release --------------------------------------------------------------
+step "14. release the blocks that compression saved in /usr"
+# f2fs keeps them reserved for each file, df gains nothing until they are released.
+# A released file can be replaced or deleted, as dpkg does, but not written in place.
+# f2fs_io fails on a file with nothing to release: too small to compress, as most are
+blocks=$(find "$MP/usr" -type f -exec f2fs_io release_cblocks {} \; 2>/dev/null | awk '{ n += $1 } END { print n + 0 }')
+[ "$blocks" -gt 0 ] || die "nothing to release in $MP/usr"
+echo "released $((blocks * 4 / 1024))M"
+
+# --- 15. unmount --------------------------------------------------------------
+step "15. unmount and detach"
 df -h "$MP" "$MP/boot/xrboot"
 umount "$MP/proc" "$MP/boot/xrboot" "$MP"
 losetup -d "$LOOP"
 
-# --- 15. compress -------------------------------------------------------------
-step "15. compress to $IMAGE.xz"
+# --- 16. compress -------------------------------------------------------------
+step "16. compress to $IMAGE.xz"
 xz -T0 -k "$IMAGE"
 ls -l "$IMAGE" "$IMAGE.xz"
 
